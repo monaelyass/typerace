@@ -1,0 +1,5 @@
+the quick brown fox jumps over the lazy dog
+pipes and sockets both move bytes but only sockets cross the network
+a slow client should never hold up the rest of the race
+select tells you a socket is readable but not how many bytes are waiting
+always check the return value of write because it can be short

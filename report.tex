@@ -1,0 +1,254 @@
+% ============================================================================
+%  Project report template, for both the pipes and the sockets project.
+%
+%  How to use this file:
+%    - Replace the placeholder text below with your own. Comments (lines that
+%      start with %) do not appear in the PDF.
+%    - Check your project handout for the page limit and for any requirements
+%      specific to your project.
+%    - Back up every claim with a code reference, written file.c:start-end
+%      (for example \texttt{server.c:30-44}), so that a grader can go straight
+%      to the right place in your code.
+%    - These characters need a backslash in normal text: \_ \% \& \# \{ \}
+%
+%  To build the PDF, compile twice so that "Page X of Y" resolves:
+%    pdflatex template.tex
+%    pdflatex template.tex
+%
+%  You should only need to edit the part after \begin{document}.
+% ============================================================================
+
+\documentclass[11pt]{article}
+
+\usepackage[top=1.6in, margin=1in, headsep=3mm, footskip=0.5in]{geometry}
+\usepackage{fancyhdr}
+\usepackage{lastpage}   % \pageref{LastPage} in the footer
+\usepackage{titlesec}   % ruled section headings
+\usepackage{booktabs}   % \toprule, \midrule, \bottomrule
+\usepackage{tabularx}
+\usepackage{url}
+
+% ---- course info -----------------------------------------------------------
+\newcommand{\CourseCode}{CSC209\;H1}
+\newcommand{\Term}{Fall 2026}
+\newcommand{\DocTitle}{Project Report}
+
+% ---- section headings ------------------------------------------------------
+\titleformat{\section}
+  {\normalfont\Large\bfseries}{\thesection}{0.75em}{}[{\titlerule[0.8pt]}]
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+
+% ---- header / footer -------------------------------------------------------
+\setlength{\headheight}{15pt}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\fancyhead[L]{\CourseCode}
+\fancyhead[C]{\DocTitle}
+\fancyhead[R]{\Term}
+\fancyfoot[L]{\CourseCode\ -- \Term}
+\fancyfoot[R]{Page \thepage\ of \pageref{LastPage}}
+
+% ---- message protocol table template ---------------------------------------
+% Usage:
+%   \messagetable{Message Name}
+%     {Sender $\rightarrow$ Receiver}
+%     {Encoding / byte layout}
+%     {What the message means and what the receiver does with it}
+%     {What happens on a failed/partial write, or if the other process or
+%      connection goes away mid-message}
+\newcommand{\messagetable}[5]{%
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}l X@{}}
+\toprule
+\multicolumn{2}{@{}l}{\normalfont\bfseries\large Message: #1} \\
+\midrule
+Direction     & #2 \\
+Encoding      & #3 \\
+Semantics     & #4 \\
+Checks & #5 \\
+\bottomrule
+\end{tabularx}
+\vspace{4pt}
+}
+
+% ---- error handling table template ------------------------------------------
+% Usage:
+%   \errortable{Error / Failure Name}
+%     {How it is detected}
+%     {How the program responds / recovers}
+\newcommand{\errortable}[3]{%
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}l X@{}}
+\toprule
+\multicolumn{2}{@{}l}{\normalfont\bfseries\large Error: #1} \\
+\midrule
+Detection & #2 \\
+Response  & #3 \\
+\bottomrule
+\end{tabularx}
+\vspace{4pt}
+}
+
+
+\begin{document}
+
+% ============================================================================
+\section*{Group Members}
+\noindent Noor Elyass, Mona Elyass
+
+% ============================================================================
+\section*{Demo Video URL}
+\noindent\texttt{\url{https://youtu.be/REPLACE-ME}}
+
+\section*{Introduction}
+TypeRace is a multiplayer typing race in the terminal. Players join a lobby;
+once three or more are ready, the server counts down and sends everyone the
+same sentence, pushes live progress bars while they type, and finally sends a
+ranking with words per minute and accuracy. A client can also run as a bot
+that types at a chosen speed.
+
+% ============================================================================
+\section*{Communication Protocol}
+Each message is an 8-byte header (\texttt{struct MsgHeader}: \texttt{type},
+\texttt{length}, both \texttt{htonl}'d) plus \texttt{length} payload bytes
+(\texttt{protocol.h:68-71}). Payload structs hold only \texttt{uint32\_t}s (in
+network order) and 16-byte names, so there is no padding. A message ends after
+$8+\texttt{length}$ bytes; \texttt{msgbuf\_next} returns it only once all of them
+are buffered, and rejects lengths over 1024 (\texttt{netutil.c:75-98}).
+
+\textbf{Common failures.} \texttt{write\_all} retries short writes and
+\texttt{EINTR} (\texttt{netutil.c:11-25}). \texttt{SIGPIPE} is ignored, so writing
+to a closed socket gives \texttt{EPIPE} (\texttt{server.c:603}). If a send fails
+or \texttt{read} returns 0 or \texttt{ECONNRESET}, the server drops only that
+player (\texttt{server.c:124-131, 566-576}) and a client exits cleanly
+(\texttt{client.c:186-192, 452-459}). Invalid messages get an \texttt{ERROR}
+and the connection is closed (\texttt{server.c:144-147}).
+\\~\\
+\messagetable
+  {JOIN}
+  {Client $\rightarrow$ Server}
+  {Header, then the name as 1--15 raw bytes, not null-terminated.}
+  {Sent right after \texttt{connect}. The server stores the name, puts the
+  player in the lobby and replies \texttt{WELCOME} (\texttt{server.c:343-369}).}
+  {Empty, too long, null bytes or a taken name are rejected
+  (\texttt{server.c:347-358}), as is any message before JOIN
+  (\texttt{server.c:458-461}).}
+\\
+\messagetable
+  {READY}
+  {Client $\rightarrow$ Server}
+  {Header only, length 0.}
+  {Marks the player ready; with three ready in the lobby the countdown starts.
+  During a race it queues them for the next one (\texttt{server.c:371-385}).}
+  {Non-zero length is rejected; a repeat is ignored (\texttt{server.c:372-378}).}
+\\
+\messagetable
+  {PROGRESS}
+  {Client $\rightarrow$ Server}
+  {Header, then a \texttt{uint32\_t}: characters typed correctly so far.}
+  {Sent on each correct key (\texttt{client.c:203-213}); the server batches
+  changes into the next broadcast (\texttt{server.c:408-411}).}
+  {Rejected outside a race, if not 4 bytes, if it goes backwards or past the
+  end of the sentence (\texttt{server.c:389-407}).}
+\\
+\messagetable
+  {FINISH}
+  {Client $\rightarrow$ Server}
+  {Header, a \texttt{uint32\_t} typo count, then the full typed text.}
+  {Sent after the last key (\texttt{client.c:214-220}). The server times the
+  race on its own clock, so speed cannot be faked (\texttt{server.c:439-452}).}
+  {Rejected outside a race, if under 4 bytes, if repeated, or if the text does
+  not match the sentence (\texttt{server.c:416-437}).}
+\\
+\messagetable
+  {WELCOME, COUNTDOWN}
+  {Server $\rightarrow$ Client (COUNTDOWN goes to everyone)}
+  {Header, then one \texttt{uint32\_t}: the player's id, or seconds left.}
+  {WELCOME tells the client its id (\texttt{client.c:246-256}). COUNTDOWN is
+  pushed each second by the timer, and cancelled if under three players stay
+  ready (\texttt{server.c:311-320}).}
+  {The client exits if the length is not 4 (\texttt{client.c:247-249, 273-275}).}
+\\
+\messagetable
+  {RACE\_START}
+  {Server $\rightarrow$ each racer}
+  {Header, a \texttt{uint32\_t} race id, then the sentence (at most 255 bytes).}
+  {Sent to ready players when the countdown ends; the server records the start
+  time and racers (\texttt{server.c:230-265}). The client starts the race
+  (\texttt{client.c:283-297}).}
+  {An empty or oversized sentence is rejected (\texttt{client.c:284-287}).}
+\\
+\messagetable
+  {LOBBY\_UPDATE, PROGRESS\_UPDATE, RESULTS}
+  {Server $\rightarrow$ every joined client}
+  {Header, a \texttt{uint32\_t} count, then \texttt{count} structs:
+  \texttt{LobbyEntry} (24 B), \texttt{ProgressEntry} (8 B) or
+  \texttt{ResultEntry} (32 B, place 0 = DNF) (\texttt{protocol.h:73-90}).}
+  {Pushed unasked. Lobby: on any join, leave or ready
+  (\texttt{server.c:166-187}). Progress: each 250\,ms tick with a change, so
+  players watch each other move (\texttt{server.c:189-208}). Results: when
+  nobody is typing or after 120\,s (\texttt{server.c:268-296}).}
+  {The client checks $\texttt{length} = 4 + \text{count}\cdot\text{size}$ and
+  count $\le 8$ (\texttt{client.c:228-239}).}
+\\
+\messagetable
+  {ERROR}
+  {Server $\rightarrow$ Client}
+  {Header, a \texttt{uint32\_t} code (\texttt{protocol.h:53-60}), then a short text.}
+  {Says why the connection is about to close, or that the server is full
+  (\texttt{server.c:133-141, 557-560}). Shown in red (\texttt{client.c:331-334}).}
+  {Best effort: the socket is closed right after. Unknown types make the client
+  exit (\texttt{client.c:336-345}).}
+
+% ============================================================================
+\section*{Concurrency Model}
+
+\textbf{Architecture:} Multiplexing server: one process \texttt{select}s on the
+listening socket and all clients, since every player shares one race state.
+\\[4mm]
+\noindent\textbf{Concurrency:} The listening socket is set up in
+\texttt{server.c:512-537}. Each pass rebuilds the \texttt{fd\_set}
+(\texttt{server.c:620-631}) and calls \texttt{select} with a 250\,ms timeout
+(\texttt{server.c:633-640}). New players are accepted any time, even mid-race
+(\texttt{server.c:642-644}), and every readable client gets exactly one
+\texttt{read} into its own buffer in the same pass (\texttt{server.c:645-649,
+566-588}), so 3 to 8 players overlap and a slow one never blocks the rest. The
+timeout drives the countdown and progress pushes (\texttt{server.c:651-655}).
+Clients \texttt{select} on keyboard and socket together (\texttt{client.c:424-450}).
+\\[4mm]
+\noindent\textbf{Shutdown:} No forking, so there are no children to
+\texttt{wait} for. A leaving client's socket is closed, its slot freed and it is
+marked DNF (\texttt{server.c:101-121}); the lobby update waits until after the
+pass, since this can happen mid-broadcast (\texttt{server.c:656-660}). The server
+logs joins, drops with reasons, and results. Ctrl-C on a client restores the
+terminal first (\texttt{client.c:83-87}).
+
+% ============================================================================
+\section*{Error Handling}
+\errortable
+  {Client Disconnects Mid-Race}
+  {\texttt{read} returns 0, or $-1$ with \texttt{ECONNRESET}
+  (\texttt{server.c:567-576}); a failed send is caught the same way
+  (\texttt{server.c:124-131}).}
+  {The server closes the socket and marks the racer dropped
+  (\texttt{server.c:110-116}). The race continues for the others, and the
+  results list the player as DNF. If nobody is left typing, the race ends
+  (\texttt{server.c:328-333}).}
+\\
+\errortable
+  {Partial Read (Slow or Split Message)}
+  {One \texttt{read} after \texttt{select} may return only part of a message;
+  \texttt{msgbuf\_next} returns 0 until all $8+\texttt{length}$ bytes are
+  buffered (\texttt{netutil.c:75-90}).}
+  {The bytes wait in that client's buffer while other clients are served
+  (\texttt{server.c:566-588}).}
+
+% ============================================================================
+\section*{Contributions}
+
+Mona wrote the server (\texttt{select} loop, race state, timers,
+broadcasts). Noor wrote the client (raw input, progress bars, bot mode). We
+designed \texttt{protocol.h} and \texttt{netutil.c} and tested failures together.
+% EDIT THIS so it matches who actually did what.
+
+\end{document}
